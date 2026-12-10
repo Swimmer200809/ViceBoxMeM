@@ -103,6 +103,26 @@ fn menu_settings_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("victory").join("victory-settings.txt"))
 }
 
+/// What the mouse switch puts in the environment.
+///
+/// On: the bindings file turns the engine's stand-in pad on, and the native 1:1 hook is turned
+/// off so both kernels aim the same way. Off: the switch is turned off out loud rather than left
+/// absent, because "absent" lets a value the F1 menu saved earlier keep the keyboard-and-mouse
+/// path on, and a real pad then answered nothing.
+fn mouse_env(mouse: bool, bindings: Option<&std::path::Path>) -> Vec<(&'static str, Option<String>)> {
+    match (mouse, bindings) {
+        (true, Some(path)) => vec![
+            ("VICTORY_MNK_BINDINGS", Some(path.display().to_string())),
+            ("VICTORY_NATIVE_MOUSE", Some("0".to_string())),
+        ],
+        (false, _) => vec![
+            ("VICTORY_MNK", Some("0".to_string())),
+            ("VICTORY_MOUSE_CAPTURE", Some("0".to_string())),
+            ("VICTORY_MNK_BINDINGS", None),
+        ],
+        (true, None) => Vec::new(),
+    }
+}
 /// What the F1 menu saved for `name`, the last line winning as it does in the engine.
 ///
 /// The menu writes this file and `victory play` puts it over its own settings at every start.
@@ -160,11 +180,15 @@ fn dlss_choice(
 /// The `VICTORY_MENU_*` names are the engine's launcher arguments, not variables, and the paths
 /// stay this launcher's to choose, so both are left out.
 fn menu_env() -> Vec<(String, String)> {
-    const OURS: [&str; 18] = [
+    const OURS: [&str; 20] = [
         "VICTORY_GAME_DIR",
         "VICTORY_FIDELITYFX_DIR",
         "VICTORY_FFX_FG_DIR",
         "VICTORY_STREAMLINE_DIR",
+        // The launcher's own mouse switch owns these two: a value the F1 menu saved here would
+        // turn the keyboard-and-mouse path back on over a real pad.
+        "VICTORY_MNK",
+        "VICTORY_MOUSE_CAPTURE",
         "VICTORY_MNK_BINDINGS",
     "VICTORY_FRAME_INTERVAL_US",
     "VICTORY_FRAMEGEN_X",
@@ -243,7 +267,7 @@ const CLIENT_H: i32 = 686;
 /// Window title, and the footer lines drawn at the bottom of the window. The author's name and
 /// the licence stay in the footer and in the executable's version information, so the title bar
 /// only carries the product and its version.
-const TITLE: &str = "ViceBox V1.2.5";
+const TITLE: &str = "ViceBox V1.2.7";
 const FOOTER_PRODUCT: &str = "ViceBox - Lightweight Launcher & 16GB Low-RAM Optimizer";
 const FOOTER_LICENSE: &str =
     "Copyright (C) 2026 @Swimmer · Licensed under the GNU General Public License v3.0 (GPL-3.0)";
@@ -265,6 +289,7 @@ const ID_MOUSE: usize = 303;
 const ID_FRAMEGEN: usize = 304;
 const ID_DLSS: usize = 305;
 const ID_OLD_KERNEL: usize = 306;
+const ID_KERNEL_VER: usize = 307;
 
 /// The tools row.
 const ID_REPAIR_RUNTIMES: usize = 206;
@@ -382,6 +407,7 @@ const MANAGED_ENV: &[&str] = &[
     "VICTORY_DLSS_MODE",
     "VICTORY_STREAMLINE_DIR",
     "VICTORY_NATIVE_MOUSE",
+    "VICTORY_MNK",
     "VICTORY_FSR_FRAMEGEN",
     "VICTORY_MNK_BINDINGS",
     "VICTORY_FRAME_INTERVAL_US",
@@ -425,6 +451,46 @@ const KEYS_HINT: &str =
     "键盘已可直接当手柄：WASD 移动 · IJKL 视角 · Z/C 扳机 · Q/E 肩键 · 回车 A · Esc 菜单 · 方向键十字键";
 
 // ---------------------------------------------------------------- presets
+
+/// Which engine the launcher starts.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum KernelChoice {
+    /// The 11.29.1 kernel shipped as `engine\victory-release.exe`.
+    #[default]
+    Current,
+    /// The 11.28.3 kernel, kept for its steadier memory use: `engine\1128\victory.exe`.
+    Old,
+    /// The AMD fork (Copperframe / VIctory-RDNA): `engine\amd\victory.exe`.
+    Amd,
+}
+
+impl KernelChoice {
+    const ALL: [Self; 3] = [Self::Current, Self::Old, Self::Amd];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Old => "old",
+            Self::Amd => "amd",
+        }
+    }
+
+    fn from_id(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == text.trim())
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Current => "11.29.1（最新）",
+            Self::Old => "11.28.3（稳定，内存占用低）",
+            Self::Amd => "AMD 专用（A 卡推荐）",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|k| *k == self).unwrap_or(0)
+    }
+}
 
 /// The performance tiers. `Auto` picks one from the memory and card the self-check found, so the
 /// launcher fits a machine it has never seen; the others let the user ask for less or more.
@@ -1206,8 +1272,8 @@ struct State {
     framegen: bool,
     /// DLSS through Streamline (NVIDIA only).
     dlss: bool,
-    /// Run the older 11.28.3 kernel, kept as the fallback for the newer one's rendering bugs.
-    old_kernel: bool,
+    /// Which engine to start: the current one, the older 11.28.3, or the AMD fork.
+    kernel: KernelChoice,
     warn_hwnd: isize,
     copy_hwnd: isize,
     status_hwnd: isize,
@@ -1296,7 +1362,7 @@ impl State {
             mouse: cfg.have_mouse && cfg.mouse,
             framegen: if cfg.have_framegen { cfg.framegen } else { true },
             dlss: if cfg.have_dlss { cfg.dlss } else { true },
-            old_kernel: if cfg.have_old_kernel { cfg.old_kernel } else { true },
+            kernel: cfg.kernel(),
             warn_hwnd: 0,
             copy_hwnd: 0,
             status_hwnd: 0,
@@ -1314,10 +1380,20 @@ impl State {
     }
 
     fn engine_exe(&self) -> PathBuf {
-        // The older kernel is kept whole and untouched: it is the fallback for the current one's
-        // rendering bugs, so it has one executable and no diagnostics twin.
-        if self.old_kernel {
-            return self.engine_dir().join("1128").join("victory.exe");
+        // A card without DLSS gets the AMD fork whatever the menu says: that fork is the one
+        // tuned for it, and the other two would run without any upscaler. If its executable is
+        // missing the choice falls back to the current release build rather than failing to start.
+        if !gpu_is_nvidia() {
+            let amd = self.engine_dir().join("amd").join("victory.exe");
+            if amd.is_file() {
+                return amd;
+            }
+        }
+        // The older kernels are kept whole and untouched: one executable each, no diagnostics twin.
+        match self.kernel {
+            KernelChoice::Old => return self.engine_dir().join("1128").join("victory.exe"),
+            KernelChoice::Amd => return self.engine_dir().join("amd").join("victory.exe"),
+            KernelChoice::Current => {}
         }
         self.engine_dir().join(if self.kernel_release {
             "victory-release.exe"
@@ -1408,9 +1484,22 @@ struct Config {
     /// `dlss=0` in ViceBox.ini turns DLSS off; it is on unless that line says so, on an NVIDIA card.
     dlss: bool,
     have_dlss: bool,
-    /// `old_kernel=1` in ViceBox.ini runs the 11.28.3 kernel instead of the current one.
-    old_kernel: bool,
-    have_old_kernel: bool,
+    /// `kernelver=current|old|amd` in ViceBox.ini picks the engine; `old_kernel=1` from an
+    /// older version is read as `old`.
+    kernelver: KernelChoice,
+    have_kernelver: bool,
+}
+
+impl Config {
+    /// Which engine to start, with the older 11.28.3 kernel as a fresh install's default: it
+    /// measured steadier than the current one on the machine this was tuned on.
+    fn kernel(&self) -> KernelChoice {
+        if self.have_kernelver {
+            self.kernelver
+        } else {
+            KernelChoice::Old
+        }
+    }
 }
 
 fn load_config() -> Config {
@@ -1465,9 +1554,13 @@ fn load_config() -> Config {
                 cfg.dlss = value == "1";
                 cfg.have_dlss = true;
             }
+            "kernelver" => {
+                cfg.kernelver = KernelChoice::from_id(value).unwrap_or(KernelChoice::Current);
+                cfg.have_kernelver = true;
+            }
             "old_kernel" => {
-                cfg.old_kernel = value == "1";
-                cfg.have_old_kernel = true;
+                cfg.kernelver = if value == "1" { KernelChoice::Old } else { KernelChoice::Current };
+                cfg.have_kernelver = true;
             }
             _ => {}
         }
@@ -1496,7 +1589,7 @@ fn save_config(s: &State) {
          mouse={}\n\
          framegen={}\n\
          dlss={}\n\
-         old_kernel={}\n",
+         kernelver={}\n",
         s.game_dir.display(),
         preset,
         if s.kernel_release { "release" } else { "diag" },
@@ -1506,7 +1599,7 @@ fn save_config(s: &State) {
         u8::from(s.mouse),
         u8::from(s.framegen),
         u8::from(s.dlss),
-        u8::from(s.old_kernel),
+        s.kernel.id(),
     );
     let _ = std::fs::write(config_path(), body);
 }
@@ -1852,12 +1945,9 @@ fn apply_environment(
         // covers WASD and the two buttons too. The newer kernel also has a native 1:1 hook that
         // reads the title's own look function; it is turned off here so both kernels aim the same
         // way and a switch means the same thing whichever kernel is chosen.
-        if mouse {
-            let bindings = exe_dir().join("engine").join("bindings.ini");
-            if bindings.is_file() {
-                set_env("VICTORY_MNK_BINDINGS", Some(&bindings.display().to_string()));
-                set_env("VICTORY_NATIVE_MOUSE", Some("0"));
-            }
+        let bindings = exe_dir().join("engine").join("bindings.ini");
+        for (name, value) in mouse_env(mouse, bindings.is_file().then_some(bindings.as_path())) {
+            set_env(name, value.as_deref());
         }
         if !windowed {
             set_env("VICTORY_FULLSCREEN", Some("1"));
@@ -2045,7 +2135,7 @@ fn launch_game() {
                 if gpu_is_nvidia() {
                     ""
                 } else {
-                    " · 非 N 卡：已按 Series S 启动，无 DLSS / 帧生成"
+                    " · 非 N 卡：AMD 专用内核 + Series S；帧生成请在 AMD 驱动里开 AFMF 2"
                 }
             ),
             false,
@@ -2608,7 +2698,7 @@ unsafe fn build_controls(hwnd: HWND) {
         mouse,
         framegen,
         dlss,
-        old_kernel,
+        kernel,
     ) = {
         let s = st();
         (
@@ -2634,7 +2724,7 @@ unsafe fn build_controls(hwnd: HWND) {
             s.mouse,
             s.framegen,
             s.dlss,
-            s.old_kernel,
+            s.kernel,
         )
     };
     // The game folder is searched for, never assumed; say so when it is still empty.
@@ -2743,6 +2833,32 @@ unsafe fn build_controls(hwnd: HWND) {
         ID_KERNEL_RELEASE,
     );
     control(hwnd, "BUTTON", "Diag 诊断内核", BS_AUTORADIOBUTTON as u32, 0, 34, 214, 250, 18, ID_KERNEL_DIAG);
+    // Which engine: the current one, the older 11.28.3, or the AMD fork.
+    control(hwnd, "STATIC", "版本：", 0, 0, 34, 238, 40, 16, 0);
+    let kernel_combo = CreateWindowExW(
+        0,
+        pcw(&wide("COMBOBOX")),
+        std::ptr::null(),
+        WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | WS_VSCROLL
+            | CBS_DROPDOWNLIST as u32,
+        78,
+        236,
+        222,
+        160,
+        hwnd,
+        ID_KERNEL_VER as *mut c_void,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null(),
+    );
+    SendMessageW(kernel_combo, WM_SETFONT, gui_font(), 1);
+    for choice in KernelChoice::ALL {
+        let item = wide(choice.label());
+        SendMessageW(kernel_combo, CB_ADDSTRING as u32, 0, item.as_ptr() as isize);
+    }
+    SendMessageW(kernel_combo, CB_SETCURSEL as u32, kernel.index() as usize, 0);
     control(hwnd, "BUTTON", "主机档", BS_GROUPBOX as u32, 0, 326, 172, 302, 96, 0);
     control(
         hwnd,
@@ -2906,18 +3022,6 @@ unsafe fn build_controls(hwnd: HWND) {
     );
     // (A disabled checkbox would say less than the label above it does.)
     let _ = dlss_box;
-    control(
-        hwnd,
-        "BUTTON",
-        "使用旧版内核 11.28.3",
-        BS_AUTOCHECKBOX as u32 | WS_GROUP | WS_TABSTOP,
-        0,
-        20,
-        494,
-        460,
-        18,
-        ID_OLD_KERNEL,
-    );
 
     // --- actions ------------------------------------------------------------
     control(hwnd, "BUTTON", "启动游戏", BS_OWNERDRAW as u32 | BS_DEFPUSHBUTTON as u32, 0, 8, 528, 120, 28, ID_LAUNCH);
@@ -3031,12 +3135,7 @@ unsafe fn build_controls(hwnd: HWND) {
         if dlss { BST_CHECKED } else { 0 },
         0,
     );
-    SendMessageW(
-        GetDlgItem(hwnd, ID_OLD_KERNEL as i32),
-        BM_SETCHECK as u32,
-        if old_kernel { BST_CHECKED } else { 0 },
-        0,
-    );
+
     let _ = preset_line;
 
     if warn {
@@ -3493,26 +3592,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         );
                     }
                 }
-                ID_OLD_KERNEL => {
-                    let checked = SendMessageW(
-                        GetDlgItem(hwnd, ID_OLD_KERNEL as i32),
-                        BM_GETCHECK as u32,
-                        0,
-                        0,
-                    ) as usize;
-                    let on = checked == BST_CHECKED as usize;
-                    {
-                        let mut s = st();
-                        s.old_kernel = on;
-                        save_config(&s);
-                    }
-                    if on {
-                        set_status(
-                            "已切到旧版内核 11.28.3：更稳、内存占用更低，DLSS 与鼠标都照常可用（下次启动生效）",
-                            false,
-                        );
-                    } else {
-                        set_status("已切回当前内核 11.29.1：支持 DLSS 与原生鼠标视角（下次启动生效）", false);
+                ID_KERNEL_VER => {
+                    let code = ((w >> 16) & 0xFFFF) as u32;
+                    if code == CBN_SELCHANGE {
+                        let combo = GetDlgItem(hwnd, ID_KERNEL_VER as i32);
+                        let sel = SendMessageW(combo, CB_GETCURSEL as u32, 0, 0);
+                        if sel >= 0 {
+                            let choice = KernelChoice::ALL
+                                .get(sel as usize)
+                                .copied()
+                                .unwrap_or(KernelChoice::Current);
+                            {
+                                let mut s = st();
+                                s.kernel = choice;
+                                save_config(&s);
+                            }
+                            let note = match choice {
+                                KernelChoice::Amd => "已切到 AMD 专用内核（Copperframe）：A 卡推荐，下次启动生效",
+                                KernelChoice::Old => "已切到旧版内核 11.28.3：更稳、内存占用更低，下次启动生效",
+                                KernelChoice::Current => "已切到 11.29.1 当前内核：功能最新，下次启动生效",
+                            };
+                            set_status(note, false);
+                        }
                     }
                 }
                 ID_DIAGNOSTICS => copy_diagnostics(),
@@ -3833,6 +3934,22 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_switch_is_stated_both_ways() {
+        // Off must say so: leaving the variables out let a saved F1 value keep the keyboard and
+        // mouse path on, and a real pad then answered nothing.
+        let off = mouse_env(false, None);
+        assert!(off.contains(&("VICTORY_MNK", Some("0".to_string()))), "{off:?}");
+        assert!(off.contains(&("VICTORY_MOUSE_CAPTURE", Some("0".to_string()))), "{off:?}");
+        assert!(off.contains(&("VICTORY_MNK_BINDINGS", None)), "{off:?}");
+        // On keeps the stand-in pad the launcher has always used, with the native hook off.
+        let on = mouse_env(true, Some(std::path::Path::new("C:\\v\\engine\\bindings.ini")));
+        assert!(on.iter().any(|(k, v)| *k == "VICTORY_MNK_BINDINGS" && v.is_some()), "{on:?}");
+        assert!(on.iter().any(|(k, v)| *k == "VICTORY_NATIVE_MOUSE" && v.as_deref() == Some("0")), "{on:?}");
+        assert!(!on.iter().any(|(k, _)| *k == "VICTORY_MNK"), "{on:?}");
+        // No bindings file: nothing to turn on, and nothing to break.
+        assert!(mouse_env(true, None).is_empty());
+    }
+    #[test]
     fn the_menu_s_dlss_lines_decide_what_runs() {
         // What the F1 menu saved must decide the mode and whether frame generation runs; the
         // launcher's own switch only fills in when the menu saved nothing.
@@ -3855,7 +3972,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join("victory-settings.txt"),
-            "VICTORY_AMBIENT=0.5\r\nVICTORY_MENU_CONSOLE=series-x\r\nVICTORY_GAME_DIR=C:\\nope\r\nVICTORY_THIN=0\r\n",
+            "VICTORY_AMBIENT=0.5\r\nVICTORY_MENU_CONSOLE=series-x\r\nVICTORY_GAME_DIR=C:\\nope\r\nVICTORY_THIN=0\r\nVICTORY_MNK=1\r\nVICTORY_MOUSE_CAPTURE=1\r\n",
         )
         .unwrap();
         std::env::set_var("VICTORY_HOME", &home);
@@ -3864,6 +3981,9 @@ mod tests {
         assert!(env.iter().any(|(k, v)| k == "VICTORY_THIN" && v == "0"), "{env:?}");
         assert!(!env.iter().any(|(k, _)| k.starts_with("VICTORY_MENU_")), "{env:?}");
         assert!(!env.iter().any(|(k, _)| k == "VICTORY_GAME_DIR"), "{env:?}");
+        // The mouse switch belongs to the launcher: a saved value must not turn it back on.
+        assert!(!env.iter().any(|(k, _)| k == "VICTORY_MNK"), "{env:?}");
+        assert!(!env.iter().any(|(k, _)| k == "VICTORY_MOUSE_CAPTURE"), "{env:?}");
         assert_eq!(menu_setting("VICTORY_MENU_CONSOLE").as_deref(), Some("series-x"));
         std::env::remove_var("VICTORY_HOME");
         let _ = std::fs::remove_dir_all(&home);

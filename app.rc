@@ -15,8 +15,8 @@
 #define VFT2_UNKNOWN     0x00000000L
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    1,2,5,0
- PRODUCTVERSION 1,2,5,0
+ FILEVERSION    1,2,7,0
+ PRODUCTVERSION 1,2,7,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -29,12 +29,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Swimmer\0"
             VALUE "FileDescription",  "ViceBox - Lightweight Launcher & 16GB Low-RAM Optimizer\0"
-            VALUE "FileVersion",      "1.2.5.0\0"
+            VALUE "FileVersion",      "1.2.7.0\0"
             VALUE "InternalName",     "ViceBox\0"
             VALUE "LegalCopyright",   "Copyright (C) 2026 @Swimmer. Licensed under the GNU General Public License v3.0 (GPL-3.0).\0"
             VALUE "OriginalFilename", "ViceBox.exe\0"
             VALUE "ProductName",      "ViceBox\0"
-            VALUE "ProductVersion",   "1.2.5\0"
+            VALUE "ProductVersion",   "1.2.7\0"
             VALUE "Comments",         "Classic Win32 launcher for the VIctory compatibility layer.\0"
         END
     END
