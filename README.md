@@ -1,5 +1,10 @@
 # ViceBox v1.2.7
 
+![status](https://img.shields.io/badge/status-archived-lightgrey)
+
+本项目已发布最终版本 `v1.2.7`，功能已完整并进入维护冻结状态。
+本项目现已停止更新 如无重大（安全）漏洞出现 否则可能不再进行更新与维护。可以加Q群1087027249反馈
+
 **超轻量级（常驻 0.08 MB）兼容层启动器 · 16GB 低内存自适应 · DLSS / FSR 双通道 · 游戏内 F1 菜单全中文**
 
 - **作者 / Author**：`@Swimmer` [BillBill@Swimmer](https://space.bilibili.com/1270847498?spm_id_from=333.40164.0.0)          [X@Katyusha](https://x.com/Katyusha_TW)
